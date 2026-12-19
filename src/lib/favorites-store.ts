@@ -144,7 +144,11 @@ export function subscribeToCollection(listener: Listener): () => void {
 
 export function toggleFavorite(item: FavoriteItem): void {
   const removed = entries.delete(item.id);
-  if (!removed) entries.set(item.id, item);
+  if (!removed) {
+    entries.set(item.id, item);
+    // Map.set alone would reuse a pending removal's earlier position.
+    pendingWrites.delete(item.id);
+  }
 
   pendingWrites.set(item.id, removed ? null : item);
   listCacheStale = true;
@@ -244,9 +248,8 @@ function decodeFavorite(raw: JsonValue): FavoriteItem | null {
   return item;
 }
 
-function readStorage(): FavoriteItem[] {
+function decodeStorage(stored: string | null): FavoriteItem[] {
   try {
-    const stored = localStorage.getItem(STORAGE_KEY);
     if (!stored) return [];
     const parsed: JsonValue = JSON.parse(stored);
     if (!Array.isArray(parsed)) return [];
@@ -271,8 +274,7 @@ function hydrate(): void {
   if (hydrated || !("window" in globalThis)) return;
   hydrated = true;
 
-  for (const item of readStorage()) entries.set(item.id, item);
-  listCacheStale = true;
+  rebuildFromStorage();
 
   // A second tab writing favourites should be reflected here without a reload.
   window.addEventListener("storage", (event) => {
@@ -306,32 +308,42 @@ const pendingWrites = new Map<string, FavoriteItem | null>();
 /** A pending `clearAll` removes everything the other tab knows about too. */
 let pendingClear = false;
 
-/** Ids in order, cheap enough to compare directly at these sizes. */
-function signature(): string {
-  return Array.from(entries.keys()).join(" ");
-}
+/** The snapshot underneath the pending edits, including names, links and phones. */
+let lastStored: string | null = null;
 
 /** Rebuilds `entries` from storage with the unwritten local log replayed on top. */
-function rebuildFromStorage(): void {
-  entries.clear();
+function rebuildFromStorage(): "merged" | "unchanged" | "unavailable" {
+  if (pendingClear) return "unchanged";
 
-  if (!pendingClear) {
-    for (const item of readStorage()) entries.set(item.id, item);
+  let stored: string | null;
+  try {
+    stored = localStorage.getItem(STORAGE_KEY);
+  } catch (error) {
+    // An unreadable snapshot is not an empty collection. Keep the last good one.
+    console.error("Failed to load favorites:", error);
+    return "unavailable";
+  }
+  if (stored === lastStored) return "unchanged";
+
+  entries.clear();
+  for (const item of decodeStorage(stored)) {
+    if (!pendingWrites.has(item.id)) entries.set(item.id, item);
   }
   for (const [id, item] of pendingWrites) {
-    if (item === null) entries.delete(id);
-    else entries.set(id, item);
+    if (item !== null) entries.set(id, item);
   }
 
+  lastStored = stored;
   listCacheStale = true;
+  return "merged";
 }
 
 /** Adopts another tab's snapshot without dropping edits this tab has not written yet. */
 function mergeRemote(): void {
-  rebuildFromStorage();
+  const result = rebuildFromStorage();
   // The merged result is not on disk yet if we still hold unwritten edits.
   if (pendingWrites.size > 0 || pendingClear) schedulePersist();
-  notifyAll();
+  if (result === "merged") notifyAll();
 }
 
 /**
@@ -356,14 +368,14 @@ function flushPersist(): void {
 
   // Read-modify-write, not a blind overwrite. Another tab may have flushed
   // since our last read and had its `storage` event queued behind this
-  // callback - writing our own snapshot would drop whatever it saved. Reading
-  // and writing in one synchronous turn is atomic enough: browsers serialize
-  // localStorage access per origin.
-  const before = signature();
-  rebuildFromStorage();
+  // callback. This cannot make two concurrent tabs' read/write pairs atomic.
+  const result = rebuildFromStorage();
+  if (result === "unavailable") return;
 
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(getFavorites()));
+    const stored = JSON.stringify(getFavorites());
+    localStorage.setItem(STORAGE_KEY, stored);
+    lastStored = stored;
     // On disk now, so there is nothing left for a remote merge to replay.
     pendingWrites.clear();
     pendingClear = false;
@@ -372,5 +384,5 @@ function flushPersist(): void {
     console.error("Failed to save favorites:", error);
   }
 
-  if (signature() !== before) notifyAll();
+  if (result === "merged") notifyAll();
 }

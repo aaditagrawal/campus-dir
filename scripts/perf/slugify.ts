@@ -91,8 +91,7 @@ assertEquivalent("fuzz corpus", fuzzed, slugifyLegacy, slugify);
 
 // The cold corpus must be larger than SLUG_CACHE_LIMIT (2048) *and* actually
 // distinct, or some share of the run turns into cache hits and flatters the
-// result. The raw fuzz corpus is not distinct - this seed produces 184 copies
-// of the empty string alone - so pull unique entries until there are 4096.
+// result. The fuzz corpus repeats inputs, so pull 4096 unique entries.
 const coldCorpus: string[] = [];
 {
   const seen = new Set<string>();
