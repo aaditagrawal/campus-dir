@@ -157,13 +157,10 @@ function snapshotAt(day: number, minutes: number): string {
   return out;
 }
 
-// Jan 7 2024 is a Sunday, so day-of-week lines up with the offset.
+// The scheduler reads campus time, regardless of the benchmark host's timezone.
+const SUNDAY_IST = Date.parse("2024-01-07T00:00:00+05:30");
 function dateFor(day: number, minutes: number): Date {
-  const date = new Date(2024, 0, 7 + day, Math.floor(minutes / 60), minutes % 60, 0, 0);
-  if (date.getDay() !== day) {
-    throw new Error(`local calendar shifted day ${day} (DST?); adjust the base date`);
-  }
-  return date;
+  return new Date(SUNDAY_IST + (day * 1440 + minutes) * 60_000);
 }
 
 let missedTransitions = 0;

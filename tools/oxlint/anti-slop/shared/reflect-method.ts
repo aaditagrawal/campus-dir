@@ -29,7 +29,11 @@ export function isGlobalReflectMethodCall(
   if (!("property" in callee) || !("object" in callee) || !("computed" in callee)) return false;
   if (!isGlobalReflect(sourceCode, callee.object)) return false;
   const property = callee.property;
-  return callee.computed
-    ? property.type === "Literal" && property.value === methodName
-    : property.type === "Identifier" && property.name === methodName;
+  if (!callee.computed) return property.type === "Identifier" && property.name === methodName;
+  if (property.type === "Literal") return property.value === methodName;
+  return (
+    property.type === "TemplateLiteral" &&
+    property.expressions.length === 0 &&
+    property.quasis[0].value.cooked === methodName
+  );
 }
