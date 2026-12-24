@@ -53,17 +53,29 @@ const isPage = (res) => res.ok && (res.headers.get("content-type") || "").includ
 const recent = new Map();
 let navigating = 0;
 
-/** Keep a copy with a check timestamp. Also drops the `redirected` flag, which navigations reject. */
-async function store(key, res, cache) {
+/** Keep a copy stamped with when its check began. Also drops the `redirected` flag, which navigations reject. */
+async function store(key, res, cache, started) {
   const headers = new Headers(res.headers);
-  headers.set(CHECKED_AT, String(Date.now()));
+  headers.set(CHECKED_AT, String(started));
   const copy = new Response(await res.blob(), { status: res.status, headers });
+  // A slow check must not replace the result of one that began after it.
+  const newer = recent.get(key);
+  if (newer && Number(newer.headers.get(CHECKED_AT)) > started) return;
   recent.set(key, copy);
   await cache.put(key, copy.clone());
 }
 
 async function lookup(key, cache) {
-  return recent.get(key)?.clone() ?? cache.match(key);
+  return recent.get(key)?.clone() ?? (await cache.match(key)) ?? retained(key);
+}
+
+/** Find a page an upgrade could not copy. Earlier workers stored the URL as requested, so compare normalised keys. */
+async function retained(key) {
+  for (const name of await caches.keys()) {
+    if (name === PAGE_CACHE || !name.startsWith("pages-")) continue;
+    const old = await caches.open(name);
+    for (const req of await old.keys()) if (pageKey(req.url) === key) return old.match(req);
+  }
 }
 
 async function page(req) {
@@ -74,13 +86,14 @@ async function page(req) {
   const cached = await lookup(key, cache);
   if (cached && !reload && age(cached) < FRESH_MS) return cached;
   // Back and restored tabs ask for "force-cache"; always recheck, or an old copy would be stamped as new.
+  const started = Date.now();
   const net = fetch(req, { cache: reload ? req.cache : "no-cache" }).then((res) => {
-    if (isPage(res)) store(key, res.clone(), cache).catch(() => {});
+    if (isPage(res)) store(key, res.clone(), cache, started).catch(() => {});
     return res;
   });
   net.catch(() => {});
   if (!cached) {
-    try { return await net; } catch { return (await caches.match(key, { ignoreSearch: true })) ?? cache.match(OFFLINE_FALLBACK); }
+    try { return await net; } catch { return cache.match(OFFLINE_FALLBACK); }
   }
   try {
     return await Promise.race([net, new Promise((_, rej) => setTimeout(rej, NETWORK_TIMEOUT_MS))]);
@@ -96,13 +109,14 @@ async function warm(paths, force) {
   const one = async (key) => {
     const cached = await lookup(key, pages);
     if (cached && key !== forced && age(cached) < REWARM_MS) return;
+    const started = Date.now();
     const res = await fetch(key, { priority: "low", cache: "no-cache" });
     if (!isPage(res)) return;
     const html = await res.clone().text();
     await Promise.all([...new Set(html.match(/\/assets\/[\w.-]+/g))].map(async (url) => {
       if (!(await assets.match(url))) await assets.add(url);
     }));
-    await store(key, res, pages);
+    await store(key, res, pages, started);
   };
   const worker = async () => {
     for (let key; (key = queue.shift()); ) {

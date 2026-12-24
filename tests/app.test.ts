@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
-import { runInNewContext } from "node:vm";
+import { createContext, runInContext, runInNewContext } from "node:vm";
 import { buildSite, createStaticHandler, resolveRequestPath } from "../src/build.ts";
 import { applyTheme, buildVCard, parseTheme, readTheme, slugify, slugifyUncached, themeInitializationScript } from "../src/lib/core.ts";
 import { DATA, getAllSearchItems } from "../src/lib/corpus.ts";
@@ -277,27 +277,25 @@ describe("page switching", () => {
     const listeners: Record<string, (e: unknown) => void> = {};
     const stores = new Map<string, Map<string, Response>>();
     const calls: string[] = [], modes: string[] = [];
-    const state = { offline: false, full: false, now: 1_000_000, body: PAGE };
+    const state = { assetGate: undefined as Promise<void> | undefined, offline: false, full: false, now: 1_000_000, body: PAGE };
     const keyOf = (r: Request | string) => new URL(typeof r === "string" ? r : r.url, "https://site.test").href;
     const fetchMock = async (r: Request | string, init?: RequestInit) => {
       const url = keyOf(r);
       calls.push(new URL(url).pathname);
       modes.push(init?.cache ?? (typeof r === "string" ? "default" : r.cache));
       if (state.offline) throw new TypeError("offline");
+      if (url.includes("/assets/")) await state.assetGate;
       if (url.includes("missing")) return new Response("nope", { status: 404, headers: { "content-type": "text/html" } });
       return new Response(url.includes("/assets/") ? "js" : state.body, { headers: { "content-type": url.includes("/assets/") ? "text/javascript" : "text/html" } });
     };
     const caches = {
       keys: async () => [...stores.keys()],
       delete: async (n: string) => stores.delete(n),
-      match: async (key: string) => {
-        for (const m of stores.values()) for (const [url, res] of m) if (new URL(url).pathname === key) return res.clone();
-      },
       open: async (n: string) => {
         const m = stores.get(n) ?? new Map<string, Response>();
         stores.set(n, m);
         return {
-          match: async (r: Request | string) => m.get(keyOf(r))?.clone(),
+          match: async (r: Request | string | { url: string }) => m.get(keyOf(r as Request))?.clone(),
           keys: async () => [...m.keys()].map((url) => ({ url })),
           put: async (r: Request | string, res: Response) => { if (state.full) throw new DOMException("full", "QuotaExceededError"); m.set(keyOf(r), res); },
           add: async (r: string) => { m.set(keyOf(r), await fetchMock(r)); },
@@ -373,13 +371,27 @@ describe("page switching", () => {
 
   test("pages that cannot be copied during an upgrade stay available offline", async () => {
     const w = await loadWorker();
-    w.stores.set("pages-v3", new Map([["https://site.test/emergency/", new Response("saved", { headers: { "content-type": "text/html" } })]]));
+    w.stores.set("pages-v3", new Map([["https://site.test/emergency", new Response("saved", { headers: { "content-type": "text/html" } })]]));
     await w.lifecycle("install");
     w.state.full = true;
     await w.lifecycle("activate");
     expect(w.stores.has("pages-v3")).toBe(true);
     w.state.offline = true;
     expect(await w.navigate("/emergency/")).toBe("saved");
+  });
+
+  test("a slow background check cannot bring back an older page", async () => {
+    const w = await loadWorker();
+    let release = () => {};
+    w.state.assetGate = new Promise<void>((r) => { release = r; });
+    const slow = w.send({ warm: ["/emergency/"] });
+    await w.settle();
+    w.state.body = "new number";
+    w.state.now += 1000;
+    expect(await w.navigate("/emergency/", "no-cache")).toBe("new number");
+    release();
+    await slow;
+    expect(await w.navigate("/emergency/")).toBe("new number");
   });
 
   test("history navigations recheck old copies, and a forced recheck ignores the trailing slash", async () => {
@@ -394,11 +406,11 @@ describe("page switching", () => {
   });
 
   test("page scripts do not leak globals into each other", async () => {
-    const context: Record<string, unknown> = {};
+    // One shared context, like one page: duplicate top-level let/const throw, and leaked vars show up as keys.
+    const context = createContext({ document: { getElementById: () => null, querySelector: () => null }, window: {} });
     await buildSite();
     for (const f of new Bun.Glob("out/assets/{hostels,restaurants,search,favorites}.*.js").scanSync(".")) {
-      const dom = { getElementById: () => null, querySelector: () => null };
-      runInNewContext(await Bun.file(f).text(), Object.assign(context, { document: dom, window: {} }));
+      runInContext(await Bun.file(f).text(), context);
     }
     expect(Object.keys(context).sort()).toEqual(["document", "window"]);
   });
