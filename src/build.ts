@@ -44,6 +44,27 @@ export async function buildSite(): Promise<{ files: number; ms: number }> {
   return { files: Object.keys(routes).length + 3 + bundle.outputs.length, ms: performance.now() - t0 };
 }
 
+export function resolveRequestPath(reqUrl: string): string | null {
+  try {
+    return path.normalize(decodeURIComponent(new URL(reqUrl).pathname)).replace(/^(\.\.(\/|\\|$))+/, "");
+  } catch {
+    return null;
+  }
+}
+
+export function createStaticHandler(outDir = OUT) {
+  return async function fetch(req: Request): Promise<Response> {
+    const clean = resolveRequestPath(req.url);
+    if (clean === null) return new Response("Bad Request", { status: 400 });
+    const tries = clean.endsWith("/") ? [path.join(outDir, clean, "index.html")] : [path.join(outDir, clean), path.join(outDir, clean, "index.html")];
+    for (const fp of tries) {
+      const f = Bun.file(fp);
+      if (await f.exists()) return new Response(f, fp.endsWith(".webmanifest") ? { headers: { "Content-Type": "application/manifest+json" } } : undefined);
+    }
+    return new Response(Bun.file(path.join(outDir, "404.html")), { status: 404, headers: { "Content-Type": "text/html; charset=utf-8" } });
+  };
+}
+
 if (import.meta.main) {
   const res = await buildSite();
   const serve = process.argv.includes("--dev") || process.argv.includes("--prod");
@@ -52,22 +73,40 @@ if (import.meta.main) {
   } else {
     const port = Number(process.env.PORT ?? 3000);
     if (process.argv.includes("--dev")) {
-      let t: ReturnType<typeof setTimeout> | null = null;
-      const rebuild = () => { if (t) clearTimeout(t); t = setTimeout(() => buildSite().then((r) => console.log(`Rebuilt in ${r.ms.toFixed(1)}ms`)).catch(console.error), 30); };
-      watch(path.join(ROOT, "src"), { recursive: true }, rebuild);
-      watch(path.join(ROOT, "public"), { recursive: true }, rebuild);
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      let building = false;
+      let pending = false;
+
+      const runRebuild = async () => {
+        if (building) { pending = true; return; }
+        building = true;
+        try {
+          // Spawn a fresh process so Bun reloads edited src/data/*.json, templates, and modules.
+          const proc = Bun.spawn([process.execPath, path.join(ROOT, "src/build.ts")], {
+            cwd: ROOT,
+            stdout: "inherit",
+            stderr: "inherit",
+          });
+          const code = await proc.exited;
+          if (code !== 0) console.error(`Rebuild failed (exit ${code})`);
+        } catch (err) {
+          console.error(err);
+        } finally {
+          building = false;
+          if (pending) { pending = false; void runRebuild(); }
+        }
+      };
+
+      const scheduleRebuild = () => {
+        if (timer) clearTimeout(timer);
+        timer = setTimeout(() => { timer = null; void runRebuild(); }, 50);
+      };
+      watch(path.join(ROOT, "src"), { recursive: true }, scheduleRebuild);
+      watch(path.join(ROOT, "public"), { recursive: true }, scheduleRebuild);
     }
     Bun.serve({
       port,
-      async fetch(req) {
-        const clean = path.normalize(decodeURIComponent(new URL(req.url).pathname)).replace(/^(\.\.(\/|\\|$))+/, "");
-        const tries = clean.endsWith("/") ? [path.join(OUT, clean, "index.html")] : [path.join(OUT, clean), path.join(OUT, clean, "index.html")];
-        for (const fp of tries) {
-          const f = Bun.file(fp);
-          if (await f.exists()) return new Response(f, fp.endsWith(".webmanifest") ? { headers: { "Content-Type": "application/manifest+json" } } : undefined);
-        }
-        return new Response(Bun.file(path.join(OUT, "404.html")), { status: 404, headers: { "Content-Type": "text/html; charset=utf-8" } });
-      },
+      fetch: createStaticHandler(OUT),
     });
     console.log(`Ready in ${res.ms.toFixed(1)}ms -> http://localhost:${port}`);
   }

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { runInNewContext } from "node:vm";
-import { buildSite } from "../src/build.ts";
+import { buildSite, createStaticHandler, resolveRequestPath } from "../src/build.ts";
 import { applyTheme, buildVCard, parseTheme, readTheme, slugify, slugifyUncached, themeInitializationScript } from "../src/lib/core.ts";
 import { DATA, getAllSearchItems } from "../src/lib/corpus.ts";
 import { createFavoritesStore } from "../src/lib/favorites.ts";
@@ -246,11 +246,26 @@ describe("core helpers & static build", () => {
     const hostelsHtml = await readFile(path.join(out, "hostels/index.html"), "utf8");
     for (const h of DATA.hostels) expect(hostelsHtml).toContain(h.block);
 
+    // Every hostel vCard download button (icon-only) must have an accessible aria-label.
+    const vcardButtons = hostelsHtml.match(/<button[^>]*data-vcard=[^>]*>/g) ?? [];
+    expect(vcardButtons.length).toBeGreaterThan(0);
+    for (const btn of vcardButtons) {
+      expect(btn).toMatch(/aria-label="Download [^"]+"/);
+    }
+
     const restHtml = await readFile(path.join(out, "restaurants/index.html"), "utf8");
     for (const r of DATA.restaurants) expect(restHtml).toContain(r.name.replace(/&/g, "&amp;"));
 
     const manifest = JSON.parse(await readFile(path.join(out, "manifest.webmanifest"), "utf8"));
     expect(manifest.short_name).toBe("Campus Directory");
     expect(manifest.icons.length).toBe(6);
+
+    // Malformed percent-encoded URLs must return HTTP 400 rather than throwing.
+    expect(resolveRequestPath("http://localhost:3000/%zz")).toBeNull();
+    const handler = createStaticHandler(out);
+    const badRes = await handler(new Request("http://localhost:3000/%zz"));
+    expect(badRes.status).toBe(400);
+    const okRes = await handler(new Request("http://localhost:3000/hostels/"));
+    expect(okRes.status).toBe(200);
   });
 });
