@@ -271,6 +271,6 @@ textarea.ctrl { min-height: 6.25rem; height: auto; resize: vertical; padding: 0.
   .home { padding-top: 6rem; } .hero h1 { font-size: 3.75rem; } .hero p { font-size: 1.125rem; }
   .browse-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } .tile-emg { grid-column: span 1; }
   .grid2-md { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .card { backdrop-filter: saturate(120%) blur(8px); } .ctrl { font-size: 0.875rem; }
+  .ctrl { font-size: 0.875rem; }
 }
-@media (prefers-reduced-transparency: reduce) { .card { background: var(--card); backdrop-filter: none; } }
+@media (prefers-reduced-transparency: reduce) { .card { background: var(--card); } }

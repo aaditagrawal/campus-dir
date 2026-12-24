@@ -112,6 +112,8 @@ export function createFavoritesStore() {
     },
     subscribe(fn: () => void) { hydrate(); listeners.add(fn); return () => { listeners.delete(fn); }; },
     flush,
+    /** Re-read storage: prerendered and bfcached pages can miss changes made by the page in front. */
+    refresh() { hydrate(); if (rebuild() === "merged") notify(); },
   };
 }
 

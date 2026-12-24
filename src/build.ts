@@ -18,7 +18,7 @@ export async function buildSite(): Promise<{ files: number; ms: number }> {
 
   const entries = ["app", "restaurants", "hostels", "favorites", "search", "warden"].map((n) => path.join(ROOT, `src/client/${n}.ts`));
   const [bundle, rawCss] = await Promise.all([
-    Bun.build({ entrypoints: entries, outdir: ASSETS_DIR, target: "browser", minify: true, naming: "[name].[hash].[ext]" }),
+    Bun.build({ entrypoints: entries, outdir: ASSETS_DIR, target: "browser", format: "iife", minify: true, naming: "[name].[hash].[ext]" }),
     Bun.file(path.join(ROOT, "src/styles.css")).text(),
     cp(path.join(ROOT, "public"), OUT, { recursive: true }),
   ]);
