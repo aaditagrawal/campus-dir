@@ -40,6 +40,8 @@ bun dev
 
 Open http://localhost:3000.
 
+Run `bun run build` to generate the static site in `out/`.
+
 ## Project structure
 
 ```
