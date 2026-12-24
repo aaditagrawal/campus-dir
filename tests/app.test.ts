@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
-import { runInNewContext } from "node:vm";
+import { createContext, runInContext, runInNewContext } from "node:vm";
 import { buildSite, createStaticHandler, resolveRequestPath } from "../src/build.ts";
 import { applyTheme, buildVCard, parseTheme, readTheme, slugify, slugifyUncached, themeInitializationScript } from "../src/lib/core.ts";
 import { DATA, getAllSearchItems } from "../src/lib/corpus.ts";
@@ -267,5 +267,170 @@ describe("core helpers & static build", () => {
     expect(badRes.status).toBe(400);
     const okRes = await handler(new Request("http://localhost:3000/hostels/"));
     expect(okRes.status).toBe(200);
+  });
+});
+
+describe("page switching", () => {
+  const PAGE = '<!DOCTYPE html><script src="/assets/app.abc.js"></script>';
+
+  async function loadWorker() {
+    const listeners: Record<string, (e: unknown) => void> = {};
+    const stores = new Map<string, Map<string, Response>>();
+    const calls: string[] = [], modes: string[] = [];
+    const state = { assetGate: undefined as Promise<void> | undefined, offline: false, full: false, now: 1_000_000, body: PAGE };
+    const keyOf = (r: Request | string) => new URL(typeof r === "string" ? r : r.url, "https://site.test").href;
+    const fetchMock = async (r: Request | string, init?: RequestInit) => {
+      const url = keyOf(r);
+      calls.push(new URL(url).pathname);
+      modes.push(init?.cache ?? (typeof r === "string" ? "default" : r.cache));
+      if (state.offline) throw new TypeError("offline");
+      if (url.includes("/assets/")) await state.assetGate;
+      if (url.includes("missing")) return new Response("nope", { status: 404, headers: { "content-type": "text/html" } });
+      return new Response(url.includes("/assets/") ? "js" : state.body, { headers: { "content-type": url.includes("/assets/") ? "text/javascript" : "text/html" } });
+    };
+    const caches = {
+      keys: async () => [...stores.keys()],
+      delete: async (n: string) => stores.delete(n),
+      open: async (n: string) => {
+        const m = stores.get(n) ?? new Map<string, Response>();
+        stores.set(n, m);
+        return {
+          match: async (r: Request | string | { url: string }) => m.get(keyOf(r as Request))?.clone(),
+          keys: async () => [...m.keys()].map((url) => ({ url })),
+          put: async (r: Request | string, res: Response) => { if (state.full) throw new DOMException("full", "QuotaExceededError"); m.set(keyOf(r), res); },
+          add: async (r: string) => { m.set(keyOf(r), await fetchMock(r)); },
+        };
+      },
+    };
+    const self = { location: { origin: "https://site.test" }, addEventListener: (t: string, fn: (e: unknown) => void) => { listeners[t] = fn; }, skipWaiting() {}, clients: { claim() {} } };
+    const source = await readFile(path.join(process.cwd(), "public/sw.js"), "utf8");
+    const boot = () => runInNewContext(source, { self, caches, fetch: fetchMock, URL, Response, Headers, Map, Set, Promise, setTimeout, Date: { now: () => state.now } });
+    boot();
+    const settle = () => Bun.sleep(5);
+    return {
+      calls, modes, state, stores, settle, restart: boot,
+      lifecycle: async (type: "install" | "activate") => { let p: Promise<unknown> = Promise.resolve(); listeners[type]({ waitUntil: (x: Promise<unknown>) => { p = x; } }); await p; },
+      send: async (data: unknown) => { let p: Promise<unknown> = Promise.resolve(); listeners.message({ data, waitUntil: (x: Promise<unknown>) => { p = x; } }); await p; },
+      navigate: async (url: string, cache = "default") => {
+        let p: Promise<Response> | undefined;
+        listeners.fetch({ request: { method: "GET", mode: "navigate", cache, url: `https://site.test${url}` }, respondWith: (x: Promise<Response>) => { p = x; } });
+        const res = await p!;
+        await settle();
+        return res.text();
+      },
+    };
+  }
+
+  test("warmed pages and their assets are served without the network, even after the worker restarts", async () => {
+    const w = await loadWorker();
+    await w.send({ warm: ["/hostels/", "/hostels", "/travel/"] });
+    expect(w.calls.filter((c) => c === "/hostels/")).toHaveLength(1);
+    expect(w.stores.get("assets-v3")?.has("https://site.test/assets/app.abc.js")).toBe(true);
+    w.calls.length = 0;
+    expect(await w.navigate("/hostels/")).toBe(PAGE);
+    w.restart();
+    expect(await w.navigate("/travel/")).toBe(PAGE);
+    expect(w.calls).toEqual([]);
+  });
+
+  test("goes back to the network once a copy is over ten minutes old, on reload, and falls back offline", async () => {
+    const w = await loadWorker();
+    await w.send({ warm: ["/emergency/"] });
+    w.state.body = "new number";
+    expect(await w.navigate("/emergency/")).toBe(PAGE);
+    expect(await w.navigate("/emergency/", "no-cache")).toBe("new number");
+    w.state.body = "newer number";
+    w.state.now += 10 * 60_000 + 1;
+    expect(await w.navigate("/emergency/")).toBe("newer number");
+    w.state.now += 60 * 60_000;
+    w.state.offline = true;
+    expect(await w.navigate("/emergency/")).toBe("newer number");
+  });
+
+  test("never stores error pages or query strings", async () => {
+    const w = await loadWorker();
+    await w.navigate("/missing/");
+    await w.navigate("/tools/mail-to-warden/?data=private");
+    expect([...(w.stores.get("pages-v4")?.keys() ?? [])]).toEqual(["https://site.test/tools/mail-to-warden/"]);
+  });
+
+  test("an upgrade keeps saved offline pages, and a failed install leaves the old worker alone", async () => {
+    const w = await loadWorker();
+    w.stores.set("pages-v3", new Map([["https://site.test/emergency/?utm=x", new Response("saved", { headers: { "content-type": "text/html" } })]]));
+    w.state.offline = true;
+    await expect(w.lifecycle("install")).rejects.toThrow("offline fallback");
+    w.state.offline = false;
+    await w.lifecycle("install");
+    await w.lifecycle("activate");
+    expect(w.stores.has("pages-v3")).toBe(false);
+    w.state.offline = true;
+    expect(await w.navigate("/emergency/")).toBe("saved");
+    w.state.offline = false;
+    expect(await w.navigate("/emergency/")).toBe(PAGE);
+  });
+
+  test("pages that cannot be copied during an upgrade stay available offline", async () => {
+    const w = await loadWorker();
+    w.stores.set("pages-v3", new Map([["https://site.test/emergency", new Response("saved", { headers: { "content-type": "text/html" } })]]));
+    await w.lifecycle("install");
+    w.state.full = true;
+    await w.lifecycle("activate");
+    expect(w.stores.has("pages-v3")).toBe(true);
+    w.state.offline = true;
+    expect(await w.navigate("/emergency/")).toBe("saved");
+  });
+
+  test("a slow background check cannot bring back an older page", async () => {
+    const w = await loadWorker();
+    let release = () => {};
+    w.state.assetGate = new Promise<void>((r) => { release = r; });
+    const slow = w.send({ warm: ["/emergency/"] });
+    await w.settle();
+    w.state.body = "new number";
+    w.state.now += 1000;
+    expect(await w.navigate("/emergency/", "no-cache")).toBe("new number");
+    release();
+    await slow;
+    expect(await w.navigate("/emergency/")).toBe("new number");
+  });
+
+  test("history navigations recheck old copies, and a forced recheck ignores the trailing slash", async () => {
+    const w = await loadWorker();
+    await w.send({ warm: ["/hostels/"] });
+    w.state.now += 11 * 60_000;
+    await w.navigate("/hostels/", "force-cache");
+    expect(w.modes.at(-1)).toBe("no-cache");
+    w.calls.length = 0;
+    await w.send({ warm: ["/hostels"], force: "/hostels" });
+    expect(w.calls).toEqual(["/hostels/"]);
+  });
+
+  test("page scripts do not leak globals into each other", async () => {
+    // One shared context, like one page: duplicate top-level let/const throw, and leaked vars show up as keys.
+    const context = createContext({ document: { getElementById: () => null, querySelector: () => null }, window: {} });
+    await buildSite();
+    for (const f of new Bun.Glob("out/assets/{hostels,restaurants,search,favorites}.*.js").scanSync(".")) {
+      runInContext(await Bun.file(f).text(), context);
+    }
+    expect(Object.keys(context).sort()).toEqual(["document", "window"]);
+  });
+
+  test("favorites refresh picks up changes made while the page was hidden", () => {
+    const g = globalThis as Record<string, unknown>;
+    const saved = { window: g.window, document: g.document, localStorage: g.localStorage };
+    let raw: string | null = null;
+    Object.assign(g, { window: { addEventListener() {} }, document: { addEventListener() {} }, localStorage: { getItem: () => raw, setItem() {} } });
+    try {
+      const store = createFavoritesStore();
+      let notified = 0;
+      store.subscribe(() => { notified++; });
+      expect(store.size()).toBe(0);
+      raw = JSON.stringify([{ id: "a", type: "hostel", name: "A", href: "/hostels/#a" }]);
+      store.refresh();
+      expect(store.has("a")).toBe(true);
+      expect(notified).toBe(1);
+    } finally {
+      Object.assign(g, saved);
+    }
   });
 });

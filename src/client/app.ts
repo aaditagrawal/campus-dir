@@ -11,6 +11,12 @@ const constrained = () => {
   return Boolean(n && (n.saveData || /^(slow-2g|2g|3g)$/.test(n.effectiveType || "") || (n.downlink && n.downlink < 0.8)));
 };
 
+/** Run once the page is actually shown; Chrome may prerender it before the visitor clicks. */
+const whenShown = (fn: () => void) => {
+  if ((document as Document & { prerendering?: boolean }).prerendering) document.addEventListener("prerenderingchange", fn, { once: true });
+  else fn();
+};
+
 let deferredInstall: InstallEvent | null = window.__pwaInstallPrompt ?? null;
 let themePref = (() => { try { return parseTheme(localStorage.getItem(THEME_KEY)); } catch { return "system" as const; } })();
 let themeUnsaved = false;
@@ -55,11 +61,12 @@ window.addEventListener("storage", (e) => {
     themeUnsaved = false; syncTheme();
   }
 });
-window.addEventListener("pageshow", (e) => {
-  if (!e.persisted) return;
+const resync = () => {
   if (!themeUnsaved) { try { themePref = parseTheme(localStorage.getItem(THEME_KEY)); } catch {} }
-  paintFavorites(); syncTheme();
-});
+  favoritesStore.refresh(); paintFavorites(); syncTheme();
+};
+window.addEventListener("pageshow", (e) => { if (e.persisted) resync(); });
+document.addEventListener("prerenderingchange", resync, { once: true });
 
 const sc = document.querySelector("[data-search-shortcut]");
 if (sc && navigator.platform.includes("Mac")) sc.textContent = "⌘K";
@@ -114,7 +121,7 @@ document.addEventListener("keydown", (e) => {
 }, true);
 
 // PWA install banner, manifest, SW, and analytics
-(() => {
+whenShown(() => {
   const banner = document.querySelector<HTMLElement>("[data-pwa-banner]");
   let installed = false, dismissed = false;
   try { installed = localStorage.getItem(DONE_KEY) === "1"; } catch {}
@@ -139,7 +146,16 @@ document.addEventListener("keydown", (e) => {
   const idle = (fn: () => void, ms: number) => typeof requestIdleCallback === "function" ? requestIdleCallback(fn, { timeout: ms }) : setTimeout(fn, ms);
   if (!local && "serviceWorker" in navigator) {
     const reg = () => { navigator.serviceWorker.register("/sw.js").catch(() => {}); };
-    if (!constrained()) reg(); else idle(reg, 2500);
+    if (!constrained()) {
+      reg();
+      // Check every linked page in the background so the next switch is served from cache.
+      navigator.serviceWorker.ready.then((r) => idle(() => {
+        const warm = new Set([...document.querySelectorAll<HTMLAnchorElement>('a[href^="/"]')].map((a) => a.pathname));
+        // Safari does not tell the worker that a navigation is a reload, so recheck this page explicitly.
+        const nav = performance.getEntriesByType("navigation")[0] as PerformanceNavigationTiming | undefined;
+        r.active?.postMessage({ warm: [location.pathname, ...warm], force: nav?.type === "reload" ? location.pathname : undefined });
+      }, 1000)).catch(() => {});
+    } else idle(reg, 2500);
   }
   if (!local && !constrained()) idle(() => { document.body.appendChild(Object.assign(document.createElement("script"), { src: "https://stat.sys256.com/script.js", defer: true })); }, 3000);
-})();
+});

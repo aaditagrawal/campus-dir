@@ -36,7 +36,10 @@ const MOBILE_NAV: readonly [string, string, IconName, boolean?][] = [
 
 const AUTO_PHONES_ATTR = esc(JSON.stringify(DATA.travel.autos.map((a) => a.phones ?? [])));
 
-const BOOT_INLINE = `${themeInitializationScript};(()=>{var n=navigator.connection,c=n&&(n.saveData||/^(slow-2g|2g|3g)$/.test(n.effectiveType||"")||(n.downlink&&n.downlink<0.8));if(!c)document.documentElement.classList.add("brand-fonts")})()`;
+const BOOT_INLINE = `${themeInitializationScript};(()=>{var n=navigator.connection,c=n&&(n.saveData||/^(slow-2g|2g|3g)$/.test(n.effectiveType||"")||(n.downlink&&n.downlink<0.8));if(!c){document.documentElement.classList.add("brand-fonts");["sans","serif"].forEach(f=>{var l=document.createElement("link");l.rel="preload";l.as="font";l.type="font/woff2";l.crossOrigin="";l.href="/fonts/instrument-"+f+"-latin.woff2";document.head.append(l)})}})()`;
+
+// Chrome prerenders the page behind a link on hover or press, so the switch is instant. Other browsers ignore this.
+const SPECULATION = `<script type="speculationrules">${JSON.stringify({ prerender: [{ where: { href_matches: "/*" }, eagerness: "moderate" }] })}</script>`;
 
 let usedIcons = new Set<IconName>();
 const icon = (name: IconName, cls = "ic16", attrs = "") => {
@@ -61,7 +64,7 @@ function shell(title: string, desc: string, renderBody: () => string, assets: As
 
   const footer = `<footer class="ftr"><p>Found something wrong or missing? Help improve this directory by contributing at <a href="https://github.com/aaditagrawal/campus-dir" target="_blank" rel="noopener noreferrer">GitHub</a></p></footer>`;
 
-  return `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="application-name" content="Campus Directory"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><meta name="apple-mobile-web-app-title" content="Campus Directory"><meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff"><meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0a0a0a"><meta name="description" content="${esc(desc)}"><title>${esc(title)}</title><link rel="icon" href="/icons/favicon.svg" type="image/svg+xml"><link rel="apple-touch-icon" href="/icons/apple-touch-icon.png"><link rel="mask-icon" href="/icons/icon-monochrome.svg" color="#0a0a0a"><link rel="stylesheet" href="${assets.css}">${extraHead}<script>${BOOT_INLINE}</script><script src="${assets.appJs}" defer></script>${extraScript ? `<script src="${extraScript}" defer></script>` : ""}</head><body>${spriteFor(usedIcons)}${header}${body}${pwa}${footer}</body></html>`;
+  return `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="application-name" content="Campus Directory"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><meta name="apple-mobile-web-app-title" content="Campus Directory"><meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff"><meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0a0a0a"><meta name="description" content="${esc(desc)}"><title>${esc(title)}</title><link rel="icon" href="/icons/favicon.svg" type="image/svg+xml"><link rel="apple-touch-icon" href="/icons/apple-touch-icon.png"><link rel="mask-icon" href="/icons/icon-monochrome.svg" color="#0a0a0a"><script>${BOOT_INLINE}</script><link rel="stylesheet" href="${assets.css}">${extraHead}<script src="${assets.appJs}" defer></script>${extraScript ? `<script src="${extraScript}" defer></script>` : ""}</head><body>${spriteFor(usedIcons)}${header}${body}${pwa}${footer}${SPECULATION}</body></html>`;
 }
 
 function renderHome(): string {
