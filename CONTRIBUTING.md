@@ -254,7 +254,7 @@ Data contributions are the most common and impactful way to help! Keeping campus
 
 **Prerequisites:**
 
-- **Node.js 18+** or **Bun** runtime
+- **Bun** runtime (`>= 1.2`)
 - **Git** for version control
 - **Code editor** (VS Code recommended)
 
@@ -265,11 +265,11 @@ Data contributions are the most common and impactful way to help! Keeping campus
 git clone https://github.com/aaditagrawal/campus-dir.git
 cd campus-dir
 
-# Install dependencies
-bun install  # or npm install
+# Install dev dependencies (TypeScript types)
+bun install
 
-# Start development server
-bun dev  # or npm run dev
+# Start development server with live rebuilds
+bun run dev
 ```
 
 **Verify Setup:**
@@ -281,55 +281,45 @@ bun dev  # or npm run dev
 
 ### 🏗️ Project Architecture
 
-The project follows Next.js 16 App Router patterns with a clear separation of concerns:
+The site is a zero-runtime-dependency Bun static site generator that outputs plain HTML, CSS, and small browser scripts to `out/`:
 
 ```
 src/
-├── app/                    # Next.js App Router pages
-│   ├── academics/         # Academic resources page
-│   ├── emergency/         # Emergency services page
-│   ├── hostels/           # Hostel information page
-│   ├── layout.tsx         # Root layout with providers
-│   ├── page.tsx           # Home page
-│   ├── restaurants/       # Restaurant directory page
-│   ├── services/          # General services page
-│   ├── tools/             # Tools and resources page
-│   │   └── mail-to-warden/ # Leave request generator tool
-│   ├── travel/            # Transportation services page
-│   └── globals.css        # Global styles and design system
-├── components/            # Reusable UI components
-│   ├── ui/               # Radix UI component library
-│   │   ├── badge.tsx     # Status indicators
-│   │   ├── button.tsx    # Interactive buttons
-│   │   ├── card.tsx      # Content containers
-│   │   ├── input.tsx     # Form inputs
-│   │   ├── label.tsx     # Form labels
-│   │   ├── navigation-menu.tsx # Main navigation
-│   │   ├── sheet.tsx     # Mobile navigation drawer
-│   │   └── switch.tsx    # Toggle controls
-│   ├── site-header.tsx   # Main navigation with search
-│   └── theme-provider.tsx # Dark/light mode provider
+├── build.ts               # Static build, dev watcher, and local Bun HTTP server
+├── pages.ts               # HTML page templates and route definitions
+├── styles.css             # Shared design tokens and responsive styles
+├── client/                # Minimal browser scripts (bundled with Bun.build)
+│   ├── app.ts             # Theme toggle, mobile nav, favorites, vCard downloads, PWA banner
+│   ├── favorites.ts       # Favorites page rendering and storage sync
+│   ├── hostels.ts         # Hostel sorting
+│   ├── restaurants.ts     # Restaurant live open/closed hours and sorting
+│   ├── search.ts          # Client-side fuzzy search UI
+│   └── warden.ts          # Mail-to-warden leave request form and share links
 ├── data/                  # JSON data files
 │   ├── academics.json     # Academic portals and resources
+│   ├── campus-life.json   # Campus life and support contacts
 │   ├── emergency.json     # Emergency services contacts
+│   ├── grievance.json     # Grievance redressal and Student Council contacts
 │   ├── hostels.json       # Hostel information and warden details
 │   ├── restaurants.json   # Restaurant directory with hours and contacts
 │   ├── services.json      # General services (laundry, printing)
 │   ├── tools.json         # Web resources and internal tools
 │   └── travel.json        # Transportation services
-└── lib/                   # Utility functions
-    ├── search-index.ts    # Search indexing and fuzzy matching with MiniSearch
-    ├── utils.ts           # General utilities and helpers
-    └── vcard.ts           # vCard generation for contacts
+└── lib/                   # Shared pure TypeScript modules
+    ├── core.ts            # Escaping, slugify, vCard generation, phone helpers
+    ├── corpus.ts          # Typed data loader and search corpus builder
+    ├── icons.ts           # Inline SVG icon sprite generator
+    ├── restaurant-hours.ts # Schedule compilation and open/closed evaluation
+    └── search.ts          # Trigram + Damerau-Levenshtein fuzzy search index
 ```
 
 ### 🔧 Code Guidelines
 
 #### **TypeScript Standards**
 
-- **Strict typing** - Use proper TypeScript types for all functions and components
-- **Interface definitions** - Define clear interfaces for data structures
-- **Type safety** - Avoid `any` types, use proper type assertions
+- **Strict typing** - Use proper TypeScript types for all functions and data structures
+- **Zero runtime dependencies** - Keep `src/` free of external runtime packages; rely on Bun built-ins and standard Web APIs
+- **HTML escaping** - Always escape untrusted/data strings with `esc()` from `src/lib/core.ts`
 
 ```typescript
 // Good
@@ -344,113 +334,45 @@ interface Restaurant {
 const restaurant: any = { ... };
 ```
 
-#### **Component Structure**
+#### **Templates & Styling**
 
-- **Functional components** with hooks
-- **Proper prop typing** with interfaces
-- **Consistent naming** - PascalCase for components, camelCase for functions
+- **Templates** live in `src/pages.ts` as pure functions returning HTML strings
+- **Client behavior** lives in small, page-scoped modules under `src/client/`
+- **Styling** lives in `src/styles.css` using CSS custom properties and mobile-first responsive rules
+- **Accessibility** - Include explicit `aria-label` attributes on icon-only buttons and semantic HTML landmarks
 
 ```typescript
 // Good
-interface RestaurantCardProps {
-  restaurant: Restaurant;
-  onContactClick: (phone: string) => void;
-}
-
-export function RestaurantCard({ restaurant, onContactClick }: RestaurantCardProps) {
-  // Component logic
-}
-```
-
-#### **File Organization**
-
-- **kebab-case** for file names
-- **PascalCase** for component names
-- **One component per file** (except for related utilities)
-
-#### **Styling Guidelines**
-
-- **StyleX** for component and page styling
-- **Shared tokens** from `src/styles/constants.stylex.ts`
-- **Shared layout patterns** from `src/styles/shared.ts`
-- **Responsive design** - Mobile-first approach
-- **Accessibility** - Proper ARIA labels and semantic HTML
-
-```tsx
-import * as stylex from "@stylexjs/stylex";
-import { colors, radii } from "@/styles/constants.stylex";
-
-const styles = stylex.create({
-  button: {
-    paddingInline: "1rem",
-    paddingBlock: "0.5rem",
-    borderRadius: radii.md,
-    backgroundColor: { default: colors.primary, ":hover": colors.accent },
-    color: colors.primaryForeground,
-  },
-});
-
-// Good
-<button {...stylex.props(styles.button)} aria-label="Download contact">
-  Download Contact
-</button>;
+const downloadBtn = `<button type="button" class="btn btn-g btn-xs" aria-label="Download contact">${icon("download", "ic14")}</button>`;
 ```
 
 ### 🔍 Search System
 
-The search functionality is powered by MiniSearch and located in `src/lib/search-index.ts`:
+Search indexing and querying live in `src/lib/corpus.ts` and `src/lib/search.ts`, with the browser dialog in `src/client/search.ts`:
 
 **Key Features:**
 
-- **Fuzzy search** across all content types
-- **Weighted search** - titles weighted higher than subtitles
-- **Real-time results** with debouncing
-- **Category filtering** and smart suggestions
+- **Pre-built static index** emitted to `out/assets/search-index.<hash>.json` during `bun run build`
+- **Prefix, substring, phone-digit, and typo-tolerant matching** across all categories
+- **Weighted ranking** - names and titles ranked above secondary metadata
 
 **Adding New Searchable Content:**
 
-1. Update the `getAllSearchItems()` function
-2. Add proper TypeScript types
-3. Include relevant search fields (title, subtitle, section)
-4. Test search functionality
-
-### 🎨 UI Components
-
-The project uses Radix UI primitives for accessibility:
-
-**Available Components:**
-
-- `Button` - Interactive buttons with variants
-- `Card` - Content containers with glass effect
-- `Badge` - Status indicators
-- `NavigationMenu` - Main navigation
-- `Sheet` - Mobile navigation drawer
-
-**Adding New Components:**
-
-1. Create in `src/components/ui/`
-2. Follow Radix UI patterns
-3. Add proper TypeScript types
-4. Include accessibility features
-5. Document usage examples
+1. Update `getAllSearchItems()` in `src/lib/corpus.ts`
+2. Add or update types for the new JSON data
+3. Run `bun test` to verify indexing and recall
 
 ### 📱 Responsive Design
 
-**Breakpoints** (`src/styles/constants.stylex.ts`):
+**Breakpoints** (`src/styles.css`):
 
 - **Mobile**: Default (< 640px)
-- **Tablet**: `breakpoints.sm` (640px+)
-- **Desktop**: `breakpoints.md` (768px+)
-
-**Grid Systems:**
-
-- **Restaurants**: One column by default, two-column masonry from `breakpoints.sm`
-- **Hostels**: One column by default, two-column grid from `breakpoints.sm`
-- **Services**: One column by default, two-column grid from `breakpoints.sm`
+- **Tablet**: `640px+`
+- **Desktop**: `768px+`
 
 ## 🛠️ Tools Section
 
-The tools section contains both external web resources and internal applications built into the platform.
+The tools section contains both external web resources and internal tools built into the site.
 
 ### **Adding Web Resources**
 
@@ -471,78 +393,50 @@ To add a new external web resource:
 ```
 
 2. **Test the link** - Ensure it opens correctly and is useful for students
-3. **Update search** - New resources will be automatically included in search
+3. **Update search** - New resources are automatically included in the search index on build
 
 ### **Adding Internal Tools**
 
 To create a new internal tool:
 
-1. **Create the tool page** in `src/app/tools/your-tool/`:
-
-```typescript
-// src/app/tools/your-tool/page.tsx
-"use client";
-
-import * as stylex from "@stylexjs/stylex";
-import { shared } from "@/styles/shared";
-
-const styles = stylex.create({
-  header: { marginBottom: "2rem" },
-});
-
-export default function YourToolPage() {
-  return (
-    <main {...stylex.props(shared.page, shared.pageNarrow)}>
-      <div {...stylex.props(styles.header)}>
-        <h1 {...stylex.props(shared.heading1)}>Your Tool Name</h1>
-        <p {...stylex.props(shared.mutedText)}>Tool description</p>
-      </div>
-      {/* Tool content */}
-    </main>
-  );
-}
-```
-
-2. **Update `src/data/tools.json`**:
+1. **Add a render function and route** in `src/pages.ts` (under `renderAllRoutes`, e.g. `"tools/your-tool/index.html"`)
+2. **Add an optional client script** in `src/client/your-tool.ts` and register its entry point in `src/build.ts`
+3. **Update `src/data/tools.json`**:
 
 ```json
 {
   "internal_tools": [
     {
       "name": "Your Tool",
-      "url": "/tools/your-tool",
+      "url": "/tools/your-tool/",
       "description": "Brief description of what the tool does"
     }
   ]
 }
 ```
 
-3. **Follow component patterns** - Use existing UI components and styling patterns
-4. **Test thoroughly** - Ensure the tool works on all devices
+4. **Test thoroughly** - Run `bun run build`, `bun test`, and verify the page in desktop and mobile viewports
 
 ### **Example: Mail to Warden Tool**
 
-The existing mail-to-warden tool demonstrates best practices:
+The existing mail-to-warden tool (`renderMailToWarden()` in `src/pages.ts` + `src/client/warden.ts`) demonstrates the pattern:
 
-- **Form handling** with React state
-- **Data integration** with hostels.json
-- **Mail generation** and opening mail clients
-- **Responsive design** with shared StyleX breakpoints
-- **TypeScript types** for form data
-- **Validation** and user feedback
+- **Static HTML form** rendered at build time with embedded hostel metadata
+- **Client-side validation, preview, and `mailto:` / share-link generation** in `src/client/warden.ts`
+- **Shared styling** from `src/styles.css`
 
 ## 🧪 Testing & Quality
 
 ### **Code Quality Checks**
 
 ```bash
-# Run Oxlint
-bun run lint
+# Run unit and build tests
+bun test
 
-# Reject Tailwind regressions and verify StyleX-only source styling
-bun run check:styles
+# Type-check all TypeScript files
+bun run typecheck
 
-# Type checking (automatic with TypeScript)
+# Build static output to out/
 bun run build
 ```
 
@@ -561,11 +455,9 @@ bun run build
 
 ### **Performance Considerations**
 
-- **Image optimization** - Use Next.js Image component
-- **Code splitting** - Automatic with Next.js App Router
-- **Bundle size** - Monitor with `bun run build`
-- **Search performance** - Debounce search queries
-- **Tool performance** - Optimize form handling and data processing
+- **Build speed** - Keep `bun run build` fast with zero heavy framework overhead
+- **Bundle size** - Keep client scripts in `src/client/` minimal and page-scoped
+- **Benchmarks** - Measure build and search timings with `bun run bench`
 
 ## 🔄 Pull Request Process
 
@@ -598,7 +490,8 @@ bun run build
 4. **Test thoroughly** using the manual testing checklist
 5. **Run quality checks:**
    ```bash
-   bun run lint
+   bun test
+   bun run typecheck
    bun run build
    ```
 6. **Create a Pull Request** with:

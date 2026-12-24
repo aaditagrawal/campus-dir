@@ -44,17 +44,18 @@ Open http://localhost:3000.
 
 ```
 src/
-  app/           Page routes (academics, restaurants, hostels, travel, services, emergency, grievance, tools, favorites)
-  components/    UI components (site-header, favorite-button, StyleX-based primitives)
+  build.ts       Static site generator and dev server (Bun.build + Bun.serve)
+  pages.ts       HTML templates for all routes and PWA manifest
+  styles.css     Theme tokens, typography, glass cards, responsive layouts
+  client/        Tiny per-page vanilla TS scripts (app, search, restaurants, hostels, favorites, warden)
+  lib/           Core utilities (search index & fuzzy engine, restaurant hours, favorites store, vCard, slugify)
   data/          JSON files with all the directory content
-  lib/           Utilities (search indexing, vCard generation, slugify)
-  hooks/         React hooks (favorites)
 ```
 
 All directory content lives in `src/data/*.json`. To update a phone number, restaurant, or warden, edit the relevant JSON file.
 
 Academic and Campus Life resources share the `ResourceSection` type in
-`src/lib/resources.ts`. Add a resource to `academics.json` or `campus-life.json` to
+`src/lib/core.ts`. Add a resource to `academics.json` or `campus-life.json` to
 include it in the page and global search. For official additions, include `source`,
 `checkedOn` in `YYYY-MM-DD` format, and `campus`. Use `appliesTo` for year or
 curriculum restrictions, `steps` for short instructions, and `keywords` for names
@@ -66,7 +67,7 @@ instructions instead.
 
 ## Tech
 
-Next.js 16 (App Router, static export), React 19, TypeScript, StyleX, and MiniSearch.
+Zero runtime dependencies. Built with Bun, TypeScript, static HTML/CSS, and a custom typed-array prefix + Damerau-Levenshtein search engine.
 
 ## Contributing
 
