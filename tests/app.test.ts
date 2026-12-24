@@ -277,7 +277,7 @@ describe("page switching", () => {
     const listeners: Record<string, (e: unknown) => void> = {};
     const stores = new Map<string, Map<string, Response>>();
     const calls: string[] = [], modes: string[] = [];
-    const state = { offline: false, now: 1_000_000, body: PAGE };
+    const state = { offline: false, full: false, now: 1_000_000, body: PAGE };
     const keyOf = (r: Request | string) => new URL(typeof r === "string" ? r : r.url, "https://site.test").href;
     const fetchMock = async (r: Request | string, init?: RequestInit) => {
       const url = keyOf(r);
@@ -290,13 +290,16 @@ describe("page switching", () => {
     const caches = {
       keys: async () => [...stores.keys()],
       delete: async (n: string) => stores.delete(n),
+      match: async (key: string) => {
+        for (const m of stores.values()) for (const [url, res] of m) if (new URL(url).pathname === key) return res.clone();
+      },
       open: async (n: string) => {
         const m = stores.get(n) ?? new Map<string, Response>();
         stores.set(n, m);
         return {
           match: async (r: Request | string) => m.get(keyOf(r))?.clone(),
           keys: async () => [...m.keys()].map((url) => ({ url })),
-          put: async (r: Request | string, res: Response) => { m.set(keyOf(r), res); },
+          put: async (r: Request | string, res: Response) => { if (state.full) throw new DOMException("full", "QuotaExceededError"); m.set(keyOf(r), res); },
           add: async (r: string) => { m.set(keyOf(r), await fetchMock(r)); },
         };
       },
@@ -366,6 +369,17 @@ describe("page switching", () => {
     expect(await w.navigate("/emergency/")).toBe("saved");
     w.state.offline = false;
     expect(await w.navigate("/emergency/")).toBe(PAGE);
+  });
+
+  test("pages that cannot be copied during an upgrade stay available offline", async () => {
+    const w = await loadWorker();
+    w.stores.set("pages-v3", new Map([["https://site.test/emergency/", new Response("saved", { headers: { "content-type": "text/html" } })]]));
+    await w.lifecycle("install");
+    w.state.full = true;
+    await w.lifecycle("activate");
+    expect(w.stores.has("pages-v3")).toBe(true);
+    w.state.offline = true;
+    expect(await w.navigate("/emergency/")).toBe("saved");
   });
 
   test("history navigations recheck old copies, and a forced recheck ignores the trailing slash", async () => {

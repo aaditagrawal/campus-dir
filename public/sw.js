@@ -26,8 +26,11 @@ self.addEventListener("install", (e) => {
 self.addEventListener("activate", (e) => {
   e.waitUntil((async () => {
     const old = (await caches.keys()).filter((k) => k !== PAGE_CACHE && k !== ASSET_CACHE);
-    await Promise.all(old.filter((k) => k.startsWith("pages-")).map((k) => adopt(k).catch(() => {})));
-    await Promise.all(old.map((k) => caches.delete(k)));
+    // An old cache goes only once its pages are copied. If storage runs out it stays, and offline lookups still read it.
+    await Promise.all(old.map(async (k) => {
+      if (k.startsWith("pages-")) await adopt(k);
+      await caches.delete(k);
+    }).map((p) => p.catch(() => {})));
     await self.clients.claim();
   })());
 });
@@ -77,7 +80,7 @@ async function page(req) {
   });
   net.catch(() => {});
   if (!cached) {
-    try { return await net; } catch { return cache.match(OFFLINE_FALLBACK); }
+    try { return await net; } catch { return (await caches.match(key, { ignoreSearch: true })) ?? cache.match(OFFLINE_FALLBACK); }
   }
   try {
     return await Promise.race([net, new Promise((_, rej) => setTimeout(rej, NETWORK_TIMEOUT_MS))]);
